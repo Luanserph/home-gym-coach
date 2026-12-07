@@ -173,7 +173,7 @@ home-gym-coach/
 ## 💻 Desenvolvimento Local
 
 ### Pré-requisitos
-- **Node.js 22+** e **npm**
+- **Node.js 24+** e **npm**
 - *(Opcional, apenas para compilar APK localmente)* **JDK 21** e **Android SDK**
 
 ### Comandos
