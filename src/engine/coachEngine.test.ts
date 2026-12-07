@@ -3,10 +3,14 @@ import { DEFAULT_INVENTORY } from '../data/defaultInventory';
 import type { EquipmentMode, ExerciseHistoryEntry, SetLog } from '../types';
 import {
   applyCoachToNextSet,
+  calculateEpley1RM,
   calculateRecommendedRest,
+  calculateSessionTonnage,
   detectPlateau,
   evaluateCompletedSet,
   evaluateSessionProgression,
+  getHistoricalBest1RM,
+  isPersonalRecord,
 } from './coachEngine';
 import { solvePlates } from './plateSolver';
 
@@ -414,3 +418,63 @@ describe('coachEngine — detecção de estagnação / platô em 3 sessões', ()
     expect(plateau.isPlateau).toBe(false);
   });
 });
+
+describe('coachEngine — detector de PR (fórmula de Epley) e tonelagem', () => {
+  it('calcula 1RM estimado via Epley corretamente', () => {
+    expect(calculateEpley1RM(60, 1)).toBe(60);
+    // 60 * (1 + 10/30) = 80
+    expect(calculateEpley1RM(60, 10)).toBe(80);
+    expect(calculateEpley1RM(0, 10)).toBe(0);
+    expect(calculateEpley1RM(50, 0)).toBe(0);
+  });
+
+  it('detecta PR apenas quando supera o melhor 1RM histórico do exercício', () => {
+    const history: ExerciseHistoryEntry[] = [
+      {
+        completedAt: '2026-11-20T18:00:00.000Z',
+        sets: [
+          { setNumber: 1, weight: 50, reps: 10, rir: 2, completed: true }, // 66.7 kg
+          { setNumber: 2, weight: 50, reps: 8, rir: 1, completed: true }, // 63.3 kg
+        ],
+      },
+    ];
+
+    const best = getHistoricalBest1RM(history);
+    expect(best).toBe(66.7);
+    expect(isPersonalRecord(50, 10, best)).toBe(false);
+    expect(isPersonalRecord(50, 11, best)).toBe(true); // 68.3 > 66.7
+    expect(isPersonalRecord(55, 8, best)).toBe(true); // 69.7 > 66.7
+    expect(isPersonalRecord(50, 10, 0)).toBe(false); // sem histórico anterior
+  });
+
+  it('calcula tonelagem total multiplicando par de halteres por 2 e ignorando séries não concluídas', () => {
+    const tonnage = calculateSessionTonnage([
+      {
+        exerciseId: 'floor-press-halteres',
+        exerciseName: 'Floor Press com halteres',
+        equipmentMode: 'dumbbell_pair',
+        includeBarWeight: true,
+        repMin: 6,
+        repMax: 10,
+        sets: [
+          { setNumber: 1, weight: 20, reps: 10, rir: 2, completed: true }, // 20 * 2 * 10 = 400
+          { setNumber: 2, weight: 20, reps: 10, rir: 2, completed: false }, // ignorada
+        ],
+      },
+      {
+        exerciseId: 'remada-curvada-barra-reta',
+        exerciseName: 'Remada curvada barra reta',
+        equipmentMode: 'barbell_straight',
+        includeBarWeight: true,
+        repMin: 8,
+        repMax: 10,
+        sets: [
+          { setNumber: 1, weight: 50, reps: 8, rir: 2, completed: true }, // 50 * 8 = 400
+        ],
+      },
+    ]);
+
+    expect(tonnage).toBe(800);
+  });
+});
+

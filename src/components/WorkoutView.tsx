@@ -4,11 +4,14 @@ import {
   Battery,
   BookOpen,
   CheckCircle2,
+  Download,
   Dumbbell,
   Flame,
   RotateCcw,
   Sparkles,
+  TrendingUp,
   Trophy,
+  X,
   Zap,
 } from 'lucide-react';
 import { DEFAULT_INVENTORY } from '../data/defaultInventory';
@@ -16,11 +19,23 @@ import { getExerciseGuide } from '../data/exerciseGuides';
 import { getWorkoutById, WORKOUT_TEMPLATES } from '../data/workouts';
 import {
   applyCoachToNextSet,
+  calculateEpley1RM,
+  calculateSessionTonnage,
   detectPlateau,
   evaluateCompletedSet,
   evaluateSessionProgression,
+  getHistoricalBest1RM,
+  isPersonalRecord,
 } from '../engine/coachEngine';
 import { snapToMountableWeight } from '../engine/plateSolver';
+import {
+  APP_VERSION,
+  applyOtaUpdate,
+  checkForAppUpdate,
+  getEffectiveAppVersion,
+  notifyNativeAppReady,
+  type AppUpdateCheckResult,
+} from '../services/appUpdater';
 import {
   clearActiveWorkout,
   deleteWorkoutSession,
@@ -172,6 +187,24 @@ function buildExercisesForWorkout(
   });
 }
 
+interface PostWorkoutPRSummary {
+  exerciseName: string;
+  weight: number;
+  reps: number;
+  previous1RM: number;
+  new1RM: number;
+}
+
+interface CompletionSummary {
+  workoutName: string;
+  completedSets: number;
+  totalTonnage: number;
+  previousTonnage: number | null;
+  tonnageDelta: number | null;
+  prsHit: PostWorkoutPRSummary[];
+  unlockedMessages: string[];
+}
+
 interface PlateModalContext {
   isOpen: boolean;
   exerciseIndex: number | null;
@@ -215,11 +248,16 @@ export function WorkoutView() {
     mode: 'barbell_straight',
     includeBarWeight: true,
   });
-  const [completionSummary, setCompletionSummary] = useState<{
-    workoutName: string;
-    completedSets: number;
-    unlockedMessages: string[];
-  } | null>(null);
+  const [completionSummary, setCompletionSummary] = useState<CompletionSummary | null>(null);
+
+  // Estado do Auto-Update OTA (GitHub Releases)
+  const [appVersion, setAppVersion] = useState<string>(APP_VERSION);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateCheckResult | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState<boolean>(false);
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
+  const [updatingOta, setUpdatingOta] = useState<boolean>(false);
+  const [updateProgress, setUpdateProgress] = useState<number>(0);
+  const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
 
   const milestone50AlertedRef = useRef(false);
   const milestone60AlertedRef = useRef(false);
@@ -256,13 +294,57 @@ export function WorkoutView() {
     }
   }, []);
 
+  const handleCheckForUpdate = useCallback(async (manual = false) => {
+    setCheckingUpdate(true);
+    if (manual) {
+      setUpdateFeedback(null);
+    }
+    try {
+      const result = await checkForAppUpdate({ timeoutMs: 5000 });
+      setAppVersion(result.currentVersion);
+      setUpdateInfo(result);
+      if (result.status === 'update_available' && manual) {
+        setUpdateBannerDismissed(false);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  const handleApplyUpdate = useCallback(async () => {
+    if (!updateInfo?.downloadUrl || !updateInfo.latestVersion) return;
+    setUpdatingOta(true);
+    setUpdateProgress(5);
+    setUpdateFeedback(null);
+
+    try {
+      const outcome = await applyOtaUpdate({
+        url: updateInfo.downloadUrl,
+        version: updateInfo.latestVersion,
+        releaseUrl: updateInfo.releaseUrl,
+        onProgress: (percent) => setUpdateProgress(percent),
+      });
+      if (!outcome.applied) {
+        setUpdateFeedback(outcome.message);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao baixar atualização OTA.';
+      setUpdateFeedback(msg);
+    } finally {
+      setUpdatingOta(false);
+    }
+  }, [updateInfo]);
+
   useEffect(() => {
     void loadAllFromDatabase();
     void ensureNativeTimerPermissions();
+    void notifyNativeAppReady();
+    void getEffectiveAppVersion().then(setAppVersion);
+    void handleCheckForUpdate(false);
     return () => {
       void setKeepAwake(false);
     };
-  }, [loadAllFromDatabase]);
+  }, [loadAllFromDatabase, handleCheckForUpdate]);
 
   // Auto-save do estado do treino em andamento no Dexie
   useEffect(() => {
@@ -349,16 +431,21 @@ export function WorkoutView() {
     [exercises],
   );
 
-  // Mapa de referências da última sessão + detecção de platô para cada exercício
+  // Mapa de referências da última sessão + melhor 1RM histórico + detecção de platô para cada exercício
   const exerciseHistoryLookup = useMemo(() => {
     const map = new Map<
       string,
-      { previousSets: SetLog[]; plateau: PlateauDetectionResult | null }
+      {
+        previousSets: SetLog[];
+        historicalBest1RM: number;
+        plateau: PlateauDetectionResult | null;
+      }
     >();
 
     for (const ex of exercises) {
       const history = getExerciseHistoryFromSessions(sessions, ex.exerciseId);
       const lastEntry = history[history.length - 1];
+      const historicalBest1RM = getHistoricalBest1RM(history);
       const plateau =
         history.length >= 3
           ? detectPlateau({
@@ -373,6 +460,7 @@ export function WorkoutView() {
 
       map.set(ex.exerciseId, {
         previousSets: lastEntry?.sets ?? [],
+        historicalBest1RM,
         plateau,
       });
     }
@@ -566,8 +654,43 @@ export function WorkoutView() {
     const completedAt = new Date().toISOString();
     const durationSeconds = Math.max(60, sessionSeconds);
 
+    // Comparação de tonelagem com a última sessão desse mesmo treino
+    const totalTonnage = calculateSessionTonnage(exercises);
+    const previousSameWorkout = sessions.find((s) => s.workoutId === selectedWorkoutId);
+    const previousTonnage = previousSameWorkout
+      ? calculateSessionTonnage(previousSameWorkout.exercises)
+      : null;
+    const tonnageDelta = previousTonnage !== null ? totalTonnage - previousTonnage : null;
+
+    // Coleta de PRs batidos na sessão e novas cargas desbloqueadas pelo Coach
+    const prsHit: PostWorkoutPRSummary[] = [];
     const unlockedMessages: string[] = [];
+
     for (const ex of exercises) {
+      const history = getExerciseHistoryFromSessions(sessions, ex.exerciseId);
+      const previousBest1RM = getHistoricalBest1RM(history);
+
+      if (previousBest1RM > 0) {
+        let bestNew1RM = previousBest1RM;
+        let bestSet: SetLog | null = null;
+        for (const s of ex.sets) {
+          if (!s.completed) continue;
+          if (isPersonalRecord(s.weight, s.reps, bestNew1RM)) {
+            bestNew1RM = calculateEpley1RM(s.weight, s.reps);
+            bestSet = s;
+          }
+        }
+        if (bestSet) {
+          prsHit.push({
+            exerciseName: ex.exerciseName,
+            weight: bestSet.weight,
+            reps: bestSet.reps,
+            previous1RM: previousBest1RM,
+            new1RM: bestNew1RM,
+          });
+        }
+      }
+
       const prog = evaluateSessionProgression({
         sets: ex.sets,
         repMin: ex.repMin,
@@ -611,6 +734,10 @@ export function WorkoutView() {
     setCompletionSummary({
       workoutName: currentTemplate.name,
       completedSets: completedSetsCount,
+      totalTonnage,
+      previousTonnage,
+      tonnageDelta,
+      prsHit,
       unlockedMessages,
     });
     setSessionActive(false);
@@ -663,6 +790,72 @@ export function WorkoutView() {
     <div className="min-h-screen w-full overflow-x-clip bg-[#0B1120] text-slate-100">
       {/* Container principal 100% rolável no topo (ZERO sticky/fixed no header, seletores ou abas) */}
       <div className="mx-auto w-full max-w-2xl px-3 pb-36 pt-4 sm:px-4">
+        {/* Banner discreto OTA (100% rolável no topo, sem sticky/fixed) */}
+        {updateInfo?.status === 'update_available' &&
+          updateInfo.latestVersion &&
+          !updateBannerDismissed && (
+            <div className="mb-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-300">
+                    <Download className="h-3.5 w-3.5 shrink-0" />
+                    <span>Nova versão v{updateInfo.latestVersion} disponível</span>
+                  </div>
+                  {updateInfo.releaseNotes && (
+                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-300">
+                      {updateInfo.releaseNotes}
+                    </p>
+                  )}
+                </div>
+
+                {!updatingOta && (
+                  <button
+                    type="button"
+                    onClick={() => setUpdateBannerDismissed(true)}
+                    aria-label="Dispensar aviso de atualização"
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-800/70 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              {updatingOta && (
+                <div className="mt-2.5">
+                  <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-emerald-200">
+                    <span>Baixando pacote OTA...</span>
+                    <span className="font-mono">{updateProgress}%</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-900">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                      style={{ width: `${updateProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {updateFeedback && (
+                <p className="mt-2 text-[11px] font-medium text-amber-300">{updateFeedback}</p>
+              )}
+
+              <div className="mt-2.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={updatingOta}
+                  onClick={() => void handleApplyUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 transition hover:bg-emerald-400 active:scale-95 disabled:opacity-60"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {updatingOta ? 'Atualizando...' : 'Atualizar agora'}
+                </button>
+                <span className="text-[10px] text-slate-400">
+                  Atual: v{appVersion} • Dados Dexie preservados
+                </span>
+              </div>
+            </div>
+          )}
+
         {/* Cabeçalho 100% rolável */}
         <header className="mb-4">
           <div className="flex items-center justify-between gap-2">
@@ -836,32 +1029,101 @@ export function WorkoutView() {
           </nav>
         </header>
 
-        {/* Banner de Conclusão de Sessão */}
+        {/* Resumo Pós-Treino Aprimorado */}
         {completionSummary && (
-          <div className="mb-4 rounded-2xl border border-emerald-500/40 bg-emerald-500/15 p-4">
-            <div className="flex items-start gap-3">
-              <Trophy className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
-              <div className="min-w-0 flex-1">
-                <h2 className="text-sm font-bold text-emerald-200">
-                  {completionSummary.workoutName} salvo offline! ({completionSummary.completedSets}{' '}
-                  séries válidas)
-                </h2>
-                {completionSummary.unlockedMessages.length > 0 ? (
-                  <ul className="mt-1.5 space-y-1 text-xs text-emerald-100">
-                    {completionSummary.unlockedMessages.map((msg) => (
-                      <li key={msg} className="flex items-center gap-1.5">
-                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                        <span>{msg}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="mt-1 text-xs text-emerald-200/80">
-                    Histórico e gráficos atualizados com sucesso.
+          <div className="mb-4 rounded-2xl border border-emerald-500/45 bg-emerald-500/[0.12] p-4 shadow-lg">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
+                  <Trophy className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-extrabold text-emerald-200">
+                    {completionSummary.workoutName} concluído e salvo!
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-300">
+                    {completionSummary.completedSets} séries válidas • Tonelagem:{' '}
+                    <strong className="text-white">
+                      {formatKg(completionSummary.totalTonnage)}
+                    </strong>
                   </p>
-                )}
+                </div>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setCompletionSummary(null)}
+                aria-label="Fechar resumo pós-treino"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800/70 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
+
+            {/* Comparativo de Tonelagem vs. sessão anterior do mesmo treino */}
+            <div className="mt-3 flex items-center gap-2 rounded-xl border border-slate-800/80 bg-[#0B1120]/80 px-3 py-2 text-xs">
+              <TrendingUp
+                className={`h-4 w-4 shrink-0 ${
+                  completionSummary.tonnageDelta === null || completionSummary.tonnageDelta >= 0
+                    ? 'text-emerald-400'
+                    : 'text-amber-400'
+                }`}
+              />
+              {completionSummary.tonnageDelta !== null ? (
+                <span className="font-semibold text-slate-200">
+                  <strong
+                    className={
+                      completionSummary.tonnageDelta >= 0 ? 'text-emerald-300' : 'text-amber-300'
+                    }
+                  >
+                    {completionSummary.tonnageDelta >= 0 ? '+' : ''}
+                    {formatKg(completionSummary.tonnageDelta)}
+                  </strong>{' '}
+                  vs. sessão anterior ({formatKg(completionSummary.previousTonnage ?? 0)})
+                </span>
+              ) : (
+                <span className="text-slate-300">
+                  Primeira sessão registrada de {completionSummary.workoutName} — linha de base salva!
+                </span>
+              )}
+            </div>
+
+            {/* PRs Batidos */}
+            {completionSummary.prsHit.length > 0 && (
+              <div className="mt-2.5 rounded-xl border border-amber-400/40 bg-amber-500/10 p-2.5">
+                <div className="mb-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                  🏆 Recordes Pessoais Batidos ({completionSummary.prsHit.length})
+                </div>
+                <ul className="space-y-1 text-xs text-amber-100">
+                  {completionSummary.prsHit.map((pr) => (
+                    <li key={pr.exerciseName} className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="font-semibold">{pr.exerciseName}</span>
+                      <span className="font-mono text-[11px] text-amber-300">
+                        {formatKg(pr.weight)} × {pr.reps} ({formatKg(pr.previous1RM)} →{' '}
+                        <strong>{formatKg(pr.new1RM)} 1RM</strong>)
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Cargas Desbloqueadas pelo Coach */}
+            {completionSummary.unlockedMessages.length > 0 && (
+              <div className="mt-2.5 rounded-xl border border-emerald-500/35 bg-[#0B1120]/70 p-2.5">
+                <div className="mb-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  ✨ Novas Cargas Desbloqueadas pelo Coach
+                </div>
+                <ul className="space-y-1 text-xs text-emerald-100">
+                  {completionSummary.unlockedMessages.map((msg) => (
+                    <li key={msg} className="flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span>{msg}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
 
@@ -934,7 +1196,9 @@ export function WorkoutView() {
                 key={`${selectedWorkoutId}-${exIndex}-${exercise.exerciseId}`}
                 exercise={exercise}
                 meta={getExerciseMeta(exIndex)}
+                phase={phase}
                 previousSets={historyInfo?.previousSets ?? []}
+                historicalBest1RM={historyInfo?.historicalBest1RM ?? 0}
                 plateau={historyInfo?.plateau ?? null}
                 inventory={inventory}
                 onUpdateSet={(setIndex, updates) => handleUpdateSet(exIndex, setIndex, updates)}
@@ -1053,6 +1317,14 @@ export function WorkoutView() {
         isOpen={progressOpen}
         sessions={sessions}
         inventory={inventory}
+        appVersion={appVersion}
+        updateInfo={updateInfo}
+        checkingUpdate={checkingUpdate}
+        updatingOta={updatingOta}
+        updateProgress={updateProgress}
+        updateFeedback={updateFeedback}
+        onCheckForUpdate={() => handleCheckForUpdate(true)}
+        onApplyUpdate={handleApplyUpdate}
         onDeleteSession={handleDeleteSession}
         onBackupImported={loadAllFromDatabase}
         onClose={() => setProgressOpen(false)}

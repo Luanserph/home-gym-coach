@@ -4,14 +4,15 @@ const config: CapacitorConfig = {
   appId: 'com.luancarvalho.homegymcoach',
   appName: 'Home Gym Coach',
   webDir: 'dist',
-  server: {
-    androidScheme: 'https',
+  android: {
+    backgroundColor: '#0B1120',
   },
   plugins: {
     LocalNotifications: {
-      smallIcon: 'ic_stat_icon_config_sample',
       iconColor: '#10B981',
-      sound: 'beep.wav',
+    },
+    CapacitorUpdater: {
+      autoUpdate: false,
     },
   },
 };

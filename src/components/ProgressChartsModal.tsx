@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   Download,
   History,
+  RefreshCw,
+  Settings,
   Trash2,
   TrendingUp,
   Upload,
@@ -24,6 +26,7 @@ import {
 import { EXERCISE_GUIDES, MUSCLE_LABELS_PT } from '../data/exerciseGuides';
 import { WORKOUT_TEMPLATES } from '../data/workouts';
 import { detectPlateau } from '../engine/coachEngine';
+import type { AppUpdateCheckResult } from '../services/appUpdater';
 import { exportDatabaseToJson, importDatabaseFromJson } from '../storage/db';
 import type { MuscleGroupId, PlateInventory, WorkoutSession } from '../types';
 import { formatKg, formatShortDate } from '../utils/format';
@@ -32,6 +35,14 @@ interface ProgressChartsModalProps {
   isOpen: boolean;
   sessions: WorkoutSession[];
   inventory: PlateInventory;
+  appVersion: string;
+  updateInfo: AppUpdateCheckResult | null;
+  checkingUpdate: boolean;
+  updatingOta: boolean;
+  updateProgress: number;
+  updateFeedback: string | null;
+  onCheckForUpdate: () => Promise<void>;
+  onApplyUpdate: () => Promise<void>;
   onDeleteSession: (sessionId: number) => Promise<void>;
   onBackupImported: () => Promise<void>;
   onClose: () => void;
@@ -46,6 +57,14 @@ export function ProgressChartsModal({
   isOpen,
   sessions,
   inventory,
+  appVersion,
+  updateInfo,
+  checkingUpdate,
+  updatingOta,
+  updateProgress,
+  updateFeedback,
+  onCheckForUpdate,
+  onApplyUpdate,
   onDeleteSession,
   onBackupImported,
   onClose,
@@ -309,8 +328,8 @@ export function ProgressChartsModal({
                 : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Download className="h-3.5 w-3.5" />
-            Backup JSON
+            <Settings className="h-3.5 w-3.5" />
+            Backup & App
           </button>
         </div>
 
@@ -523,6 +542,85 @@ export function ProgressChartsModal({
 
         {activeTab === 'backup' && (
           <div className="space-y-3">
+            {/* Seção OTA / Versão do App */}
+            <div className="rounded-2xl border border-slate-800 bg-[#0B1120] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-white">Atualizações do Aplicativo</h3>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Versão atual:{' '}
+                    <span className="font-mono font-bold text-emerald-400">v{appVersion}</span>
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={checkingUpdate || updatingOta}
+                  onClick={() => void onCheckForUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-[#111827] px-3 py-2 text-xs font-bold text-slate-200 transition hover:border-emerald-500/40 hover:text-white disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 text-emerald-400 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                  {checkingUpdate ? 'Verificando...' : 'Verificar atualizações'}
+                </button>
+              </div>
+
+              {updateInfo?.status === 'update_available' && updateInfo.latestVersion && (
+                <div className="mt-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-emerald-300">
+                      Nova versão v{updateInfo.latestVersion} disponível!
+                    </span>
+                  </div>
+                  {updateInfo.releaseNotes && (
+                    <p className="mt-1 whitespace-pre-line text-[11px] leading-relaxed text-slate-300">
+                      {updateInfo.releaseNotes}
+                    </p>
+                  )}
+
+                  {updatingOta && (
+                    <div className="mt-2.5">
+                      <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-emerald-200">
+                        <span>Baixando atualização OTA...</span>
+                        <span className="font-mono">{updateProgress}%</span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-900">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                          style={{ width: `${updateProgress}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={updatingOta}
+                    onClick={() => void onApplyUpdate()}
+                    className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-xs font-extrabold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                  >
+                    <Download className="h-4 w-4" />
+                    {updatingOta ? 'Aplicando atualização...' : 'Atualizar agora (preserva dados)'}
+                  </button>
+                </div>
+              )}
+
+              {updateInfo?.status === 'up_to_date' && !updatingOta && (
+                <p className="mt-2.5 text-xs font-medium text-emerald-400">
+                  Você já está na versão mais recente (v{appVersion}).
+                </p>
+              )}
+
+              {updateInfo?.status === 'offline_or_error' && (
+                <p className="mt-2.5 text-xs text-slate-400">
+                  {updateInfo.errorMessage ?? 'Não foi possível verificar atualizações agora (modo offline).'}
+                </p>
+              )}
+
+              {updateFeedback && (
+                <p className="mt-2 text-xs font-medium text-amber-300">{updateFeedback}</p>
+              )}
+            </div>
+
             <div className="rounded-2xl border border-slate-800 bg-[#0B1120] p-4">
               <h3 className="text-sm font-bold text-white">Backup Completo Offline (JSON)</h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-400">

@@ -4,6 +4,7 @@ import type {
   CoachEvaluationResult,
   EquipmentMode,
   ExerciseHistoryEntry,
+  ExerciseSessionLog,
   PlateInventory,
   PlateauDetectionInput,
   PlateauDetectionResult,
@@ -583,3 +584,63 @@ export function detectPlateau(input: PlateauDetectionInput): PlateauDetectionRes
     message: 'Progressão ativa nas últimas sessões.',
   };
 }
+
+/**
+ * Calcula o 1RM estimado pela fórmula de Epley: weight * (1 + reps / 30).
+ */
+export function calculateEpley1RM(weight: number, reps: number): number {
+  if (!Number.isFinite(weight) || !Number.isFinite(reps) || weight <= 0 || reps <= 0) {
+    return 0;
+  }
+  if (reps === 1) {
+    return Math.round(weight * 10) / 10;
+  }
+  return Math.round(weight * (1 + reps / 30) * 10) / 10;
+}
+
+/**
+ * Retorna a melhor marca histórica de 1RM estimado (Epley) registrada para um exercício.
+ */
+export function getHistoricalBest1RM(history: ExerciseHistoryEntry[]): number {
+  let best = 0;
+  for (const entry of history) {
+    for (const set of entry.sets) {
+      if (!set.completed) continue;
+      const estimated = calculateEpley1RM(set.weight, set.reps);
+      if (estimated > best) {
+        best = estimated;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Verifica se uma série superou o recorde pessoal histórico (1RM de Epley) daquele exercício.
+ */
+export function isPersonalRecord(
+  weight: number,
+  reps: number,
+  historicalBest1RM: number,
+): boolean {
+  if (historicalBest1RM <= 0) return false;
+  const current1RM = calculateEpley1RM(weight, reps);
+  return current1RM > historicalBest1RM;
+}
+
+/**
+ * Calcula a tonelagem total (kg movidos) das séries concluídas de uma lista de exercícios.
+ * No modo `dumbbell_pair`, multiplica por 2 para refletir os dois halteres simultâneos.
+ */
+export function calculateSessionTonnage(exercises: ExerciseSessionLog[]): number {
+  let total = 0;
+  for (const ex of exercises) {
+    const multiplier = ex.equipmentMode === 'dumbbell_pair' ? 2 : 1;
+    for (const set of ex.sets) {
+      if (!set.completed) continue;
+      total += set.weight * multiplier * set.reps;
+    }
+  }
+  return Math.round(total);
+}
+

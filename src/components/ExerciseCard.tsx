@@ -1,20 +1,29 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Dumbbell,
   Edit3,
   Layers,
   Minus,
   Plus,
   Sparkles,
+  Trophy,
   Wrench,
 } from 'lucide-react';
 import { EQUIPMENT_MODE_LABELS } from '../data/defaultInventory';
 import { EXERCISE_GUIDES } from '../data/exerciseGuides';
 import { WORKOUT_TEMPLATES } from '../data/workouts';
-import { solvePlates } from '../engine/plateSolver';
+import {
+  calculateEpley1RM,
+  evaluateSessionProgression,
+  isPersonalRecord,
+} from '../engine/coachEngine';
+import { snapToMountableWeight, solvePlates } from '../engine/plateSolver';
 import type {
   CoachBadgeType,
   EquipmentMode,
@@ -22,6 +31,7 @@ import type {
   PlateInventory,
   PlateauDetectionResult,
   SetLog,
+  TrainingPhase,
 } from '../types';
 import { formatKg, formatSolutionSummary } from '../utils/format';
 
@@ -35,7 +45,9 @@ export interface ExerciseCardMeta {
 interface ExerciseCardProps {
   exercise: ExerciseSessionLog;
   meta: ExerciseCardMeta;
+  phase: TrainingPhase;
   previousSets: SetLog[];
+  historicalBest1RM: number;
   plateau: PlateauDetectionResult | null;
   inventory: PlateInventory;
   onUpdateSet: (setIndex: number, updates: Partial<SetLog>) => void;
@@ -89,7 +101,9 @@ function getBadgeStyle(badge?: CoachBadgeType): string {
 export function ExerciseCard({
   exercise,
   meta,
+  phase,
   previousSets,
+  historicalBest1RM,
   plateau,
   inventory,
   onUpdateSet,
@@ -104,6 +118,22 @@ export function ExerciseCard({
 }: ExerciseCardProps) {
   const [editingExercise, setEditingExercise] = useState(false);
   const [focusedSetIndex, setFocusedSetIndex] = useState<number | null>(null);
+
+  const completedCount = exercise.sets.filter((s) => s.completed).length;
+  const allSetsCompleted = exercise.sets.length > 0 && completedCount === exercise.sets.length;
+
+  // Modo Foco (Accordion inteligente): recolhe automaticamente ao finalizar todas as séries
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(allSetsCompleted);
+  const prevCompletedAllRef = useRef<boolean>(allSetsCompleted);
+
+  useEffect(() => {
+    if (allSetsCompleted && !prevCompletedAllRef.current) {
+      setIsCollapsed(true);
+    } else if (!allSetsCompleted && prevCompletedAllRef.current) {
+      setIsCollapsed(false);
+    }
+    prevCompletedAllRef.current = allSetsCompleted;
+  }, [allSetsCompleted]);
 
   // Estado local do editor/substituidor de exercício
   const [draftName, setDraftName] = useState(exercise.exerciseName);
@@ -135,6 +165,38 @@ export function ExerciseCard({
     return Array.from(map.values());
   }, []);
 
+  // Verifica quais séries concluídas superam o recorde histórico (PR em tempo real via Epley)
+  const prSetIndices = useMemo(() => {
+    const set = new Set<number>();
+    if (historicalBest1RM <= 0) return set;
+
+    let runningBest = historicalBest1RM;
+    exercise.sets.forEach((s, idx) => {
+      if (!s.completed) return;
+      if (isPersonalRecord(s.weight, s.reps, runningBest)) {
+        set.add(idx);
+        runningBest = calculateEpley1RM(s.weight, s.reps);
+      }
+    });
+    return set;
+  }, [exercise.sets, historicalBest1RM]);
+
+  const hasCardPR = prSetIndices.size > 0;
+
+  // Veredito do Coach para a próxima semana (usado no Modo Foco quando concluído)
+  const nextWeekVerdict = useMemo(() => {
+    if (!allSetsCompleted) return null;
+    return evaluateSessionProgression({
+      sets: exercise.sets,
+      repMin: exercise.repMin,
+      repMax: exercise.repMax,
+      phase,
+      equipmentMode: exercise.equipmentMode,
+      inventory,
+      includeBarWeight: exercise.includeBarWeight,
+    });
+  }, [allSetsCompleted, exercise, phase, inventory]);
+
   // Determina qual série está em destaque para o resumo de anilhas em tempo real no topo do card
   const activeSetIndex = useMemo(() => {
     if (focusedSetIndex !== null && focusedSetIndex < exercise.sets.length) {
@@ -152,7 +214,6 @@ export function ExerciseCard({
     [activeWeight, exercise.equipmentMode, inventory, exercise.includeBarWeight],
   );
 
-  const completedCount = exercise.sets.filter((s) => s.completed).length;
   const hasGuide = Boolean(EXERCISE_GUIDES[exercise.exerciseId]);
 
   const openEditor = () => {
@@ -180,12 +241,100 @@ export function ExerciseCard({
     setEditingExercise(false);
   };
 
+  const handleStepWeight = (setIndex: number, currentWeight: number, direction: 'down' | 'up') => {
+    const nextWeight = snapToMountableWeight(
+      currentWeight,
+      exercise.equipmentMode,
+      inventory,
+      exercise.includeBarWeight,
+      direction === 'up' ? 'strictly_up' : 'strictly_down',
+    );
+    onUpdateSet(setIndex, { weight: nextWeight, coachAdjusted: false });
+    setFocusedSetIndex(setIndex);
+  };
+
+  const handleStepReps = (setIndex: number, currentReps: number, delta: number) => {
+    const nextReps = Math.max(0, Math.min(100, currentReps + delta));
+    onUpdateSet(setIndex, { reps: nextReps });
+    setFocusedSetIndex(setIndex);
+  };
+
+  // MODO FOCO: Card recolhido compacto verde após concluir todas as séries
+  if (allSetsCompleted && isCollapsed) {
+    return (
+      <article className="rounded-2xl border border-emerald-500/45 bg-emerald-500/[0.08] shadow-md transition">
+        <button
+          type="button"
+          onClick={() => setIsCollapsed(false)}
+          aria-expanded="false"
+          className="flex w-full items-start justify-between gap-3 p-3.5 text-left"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
+              <CheckCircle2 className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h3 className="truncate text-sm font-bold text-white">{exercise.exerciseName}</h3>
+                {hasCardPR && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-400/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                    🏆 PR
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-emerald-300/90">
+                <span className="font-semibold">
+                  {completedCount}/{exercise.sets.length} séries concluídas
+                </span>
+                {nextWeekVerdict && (
+                  <>
+                    <span className="text-emerald-500/60">•</span>
+                    <span className="font-semibold text-emerald-200">
+                      {nextWeekVerdict.unlockedNextWeight
+                        ? `Próxima semana: ${formatKg(nextWeekVerdict.recommendedNextSessionWeight)} 🚀`
+                        : `Próxima semana: manter ${formatKg(nextWeekVerdict.recommendedNextSessionWeight)}`}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {nextWeekVerdict && (
+                <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-300">
+                  {nextWeekVerdict.message}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <span className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-[#0B1120]/70 text-emerald-300">
+            <ChevronDown className="h-4 w-4" />
+          </span>
+        </button>
+      </article>
+    );
+  }
+
   return (
-    <article className="rounded-2xl border border-slate-800 bg-[#111827] p-3.5 shadow-lg">
+    <article
+      className={`rounded-2xl border bg-[#111827] p-3.5 shadow-lg transition ${
+        hasCardPR
+          ? 'border-amber-400/50'
+          : allSetsCompleted
+            ? 'border-emerald-500/45'
+            : 'border-slate-800'
+      }`}
+    >
       {/* Cabeçalho do Card */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
+            {hasCardPR && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-400/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                <Trophy className="h-3 w-3" />
+                PR
+              </span>
+            )}
             {meta.supersetGroup && (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
                 <Layers className="h-3 w-3" />
@@ -210,6 +359,16 @@ export function ExerciseCard({
             <span>
               {completedCount}/{exercise.sets.length} concluídas
             </span>
+            {allSetsCompleted && (
+              <button
+                type="button"
+                onClick={() => setIsCollapsed(true)}
+                className="inline-flex items-center gap-0.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/20"
+              >
+                <ChevronUp className="h-3 w-3" />
+                Recolher
+              </button>
+            )}
           </div>
         </div>
 
@@ -474,7 +633,7 @@ export function ExerciseCard({
       {/* Nota técnica curta se houver */}
       {meta.notes && <p className="mt-2 text-[11px] leading-relaxed text-slate-400">{meta.notes}</p>}
 
-      {/* Lista de Séries */}
+      {/* Lista de Séries com Steppers Táteis (>= 36px) */}
       <div className="mt-3 space-y-2.5">
         {exercise.sets.map((set, index) => {
           const prevSet = previousSets[index];
@@ -484,26 +643,32 @@ export function ExerciseCard({
             inventory,
             exercise.includeBarWeight,
           );
+          const isSetPR = prSetIndices.has(index);
+          const set1RM = set.completed ? calculateEpley1RM(set.weight, set.reps) : 0;
 
           return (
             <div
               key={set.setNumber}
               className={`rounded-xl border p-2.5 transition ${
-                set.completed
-                  ? 'border-emerald-500/35 bg-emerald-500/[0.06]'
-                  : set.coachAdjusted
-                    ? 'border-emerald-500/40 bg-[#0B1120]'
-                    : 'border-slate-800/90 bg-[#0B1120]'
+                isSetPR
+                  ? 'border-amber-400/55 bg-amber-500/[0.08]'
+                  : set.completed
+                    ? 'border-emerald-500/35 bg-emerald-500/[0.06]'
+                    : set.coachAdjusted
+                      ? 'border-emerald-500/40 bg-[#0B1120]'
+                      : 'border-slate-800/90 bg-[#0B1120]'
               }`}
             >
-              {/* Topo da série: número, referência anterior e selo Coach ajustou */}
+              {/* Topo da série: número, referência anterior e selos */}
               <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex items-center gap-2">
                   <span
                     className={`flex h-5 min-w-5 items-center justify-center rounded-md px-1 font-mono text-[11px] font-bold ${
-                      set.completed
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'bg-slate-800 text-slate-300'
+                      isSetPR
+                        ? 'bg-amber-400 text-slate-950'
+                        : set.completed
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-300'
                     }`}
                   >
                     S{set.setNumber}
@@ -516,121 +681,146 @@ export function ExerciseCard({
                   </span>
                 </div>
 
-                {set.coachAdjusted && !set.completed && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                    <Sparkles className="h-3 w-3" />
-                    Coach ajustou
-                  </span>
-                )}
+                <div className="flex flex-wrap items-center gap-1">
+                  {isSetPR && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-amber-400/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                      🏆 PR {set1RM > 0 ? `(${formatKg(set1RM)} 1RM)` : ''}
+                    </span>
+                  )}
 
-                {set.completed && set.coachBadgeLabel && (
-                  <span
-                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${getBadgeStyle(set.coachBadge)}`}
-                  >
-                    {set.coachBadgeLabel}
-                  </span>
-                )}
-              </div>
+                  {set.coachAdjusted && !set.completed && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                      <Sparkles className="h-3 w-3" />
+                      Coach ajustou
+                    </span>
+                  )}
 
-              {/* Linha de inputs: Carga, Reps, RIR tátil e Botão Concluir */}
-              <div className="grid grid-cols-12 items-end gap-1.5">
-                {/* Carga */}
-                <label className="col-span-4 min-w-0">
-                  <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                    {exercise.equipmentMode === 'dumbbell_pair' ? 'Kg / halter' : 'Carga (kg)'}
-                  </span>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    step="0.5"
-                    min="0"
-                    disabled={set.completed}
-                    value={set.weight}
-                    onFocus={() => setFocusedSetIndex(index)}
-                    onChange={(e) => {
-                      const parsed = Number(e.target.value);
-                      onUpdateSet(index, {
-                        weight: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
-                        coachAdjusted: false,
-                      });
-                      setFocusedSetIndex(index);
-                    }}
-                    aria-label={`Carga da série ${set.setNumber}`}
-                    className={`h-10 w-full min-w-0 rounded-lg border px-2 text-center font-mono text-sm font-bold outline-none disabled:opacity-75 ${
-                      !setSolution.isExact && !set.completed
-                        ? 'border-amber-500/70 bg-amber-500/10 text-amber-200'
-                        : 'border-slate-700 bg-[#111827] text-white focus:border-emerald-500'
-                    }`}
-                  />
-                </label>
-
-                {/* Reps */}
-                <label className="col-span-3 min-w-0">
-                  <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                    Reps
-                  </span>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min="0"
-                    max="100"
-                    disabled={set.completed}
-                    value={set.reps}
-                    onFocus={() => setFocusedSetIndex(index)}
-                    onChange={(e) => {
-                      const parsed = Math.floor(Number(e.target.value));
-                      onUpdateSet(index, {
-                        reps: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
-                      });
-                    }}
-                    aria-label={`Repetições da série ${set.setNumber}`}
-                    className="h-10 w-full min-w-0 rounded-lg border border-slate-700 bg-[#111827] px-2 text-center font-mono text-sm font-bold text-white outline-none focus:border-emerald-500 disabled:opacity-75"
-                  />
-                </label>
-
-                {/* Botão Concluir / Reabrir */}
-                <div className="col-span-5 flex items-end justify-end">
-                  {set.completed ? (
-                    <button
-                      type="button"
-                      onClick={() => onReopenSet(index)}
-                      className="flex h-10 w-full items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25 active:scale-95"
+                  {set.completed && set.coachBadgeLabel && (
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${getBadgeStyle(set.coachBadge)}`}
                     >
-                      <Check className="h-4 w-4" />
-                      Feita
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFocusedSetIndex(Math.min(index + 1, exercise.sets.length - 1));
-                        onCompleteSet(index);
-                      }}
-                      className="flex h-10 w-full items-center justify-center gap-1 rounded-lg bg-emerald-500 px-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 active:scale-95"
-                    >
-                      <Check className="h-4 w-4" />
-                      Concluir
-                    </button>
+                      {set.coachBadgeLabel}
+                    </span>
                   )}
                 </div>
               </div>
 
-              {/* Seletor Tátil de RIR (0, 1, 2, 3+) */}
+              {/* Linha 1: Steppers táteis de Carga (via plateSolver) e Reps (1 em 1) — área de toque >= 36px */}
+              <div className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-2">
+                {/* Stepper de Carga */}
+                <div className="min-w-0">
+                  <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    {exercise.equipmentMode === 'dumbbell_pair' ? 'Kg / halter' : 'Carga (kg)'}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={set.completed || setSolution.nearestLower === null}
+                      onClick={() => handleStepWeight(index, set.weight, 'down')}
+                      aria-label={`Diminuir carga da série ${set.setNumber} para peso real anterior`}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#111827] text-slate-200 transition active:scale-95 hover:border-emerald-500/50 disabled:opacity-35"
+                    >
+                      <Minus className="h-4 w-4" />
+                    </button>
+
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.5"
+                      min="0"
+                      disabled={set.completed}
+                      value={set.weight}
+                      onFocus={() => setFocusedSetIndex(index)}
+                      onChange={(e) => {
+                        const parsed = Number(e.target.value);
+                        onUpdateSet(index, {
+                          weight: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+                          coachAdjusted: false,
+                        });
+                        setFocusedSetIndex(index);
+                      }}
+                      aria-label={`Carga da série ${set.setNumber}`}
+                      className={`h-9 w-full min-w-0 rounded-lg border px-1 text-center font-mono text-sm font-bold outline-none disabled:opacity-75 ${
+                        !setSolution.isExact && !set.completed
+                          ? 'border-amber-500/70 bg-amber-500/10 text-amber-200'
+                          : 'border-slate-700 bg-[#111827] text-white focus:border-emerald-500'
+                      }`}
+                    />
+
+                    <button
+                      type="button"
+                      disabled={set.completed || setSolution.nearestUpper === null}
+                      onClick={() => handleStepWeight(index, set.weight, 'up')}
+                      aria-label={`Aumentar carga da série ${set.setNumber} para próximo peso real`}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#111827] text-slate-200 transition active:scale-95 hover:border-emerald-500/50 disabled:opacity-35"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Stepper de Repetições */}
+                <div className="min-w-0">
+                  <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Repetições
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={set.completed || set.reps <= 0}
+                      onClick={() => handleStepReps(index, set.reps, -1)}
+                      aria-label={`Diminuir repetições da série ${set.setNumber}`}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#111827] text-slate-200 transition active:scale-95 hover:border-emerald-500/50 disabled:opacity-35"
+                    >
+                      <Minus className="h-4 w-4" />
+                    </button>
+
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min="0"
+                      max="100"
+                      disabled={set.completed}
+                      value={set.reps}
+                      onFocus={() => setFocusedSetIndex(index)}
+                      onChange={(e) => {
+                        const parsed = Math.floor(Number(e.target.value));
+                        onUpdateSet(index, {
+                          reps: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+                        });
+                      }}
+                      aria-label={`Repetições da série ${set.setNumber}`}
+                      className="h-9 w-full min-w-0 rounded-lg border border-slate-700 bg-[#111827] px-1 text-center font-mono text-sm font-bold text-white outline-none focus:border-emerald-500 disabled:opacity-75"
+                    />
+
+                    <button
+                      type="button"
+                      disabled={set.completed || set.reps >= 100}
+                      onClick={() => handleStepReps(index, set.reps, 1)}
+                      aria-label={`Aumentar repetições da série ${set.setNumber}`}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#111827] text-slate-200 transition active:scale-95 hover:border-emerald-500/50 disabled:opacity-35"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Linha 2: Seletor Tátil de RIR (0, 1, 2, 3+) + Botão Concluir */}
               <div className="mt-2 flex items-center gap-1.5">
                 <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                   RIR:
                 </span>
                 <div className="grid flex-1 grid-cols-4 gap-1">
                   {RIR_BUTTONS.map((btn) => {
-                    const isSelected =
-                      btn.value === 3 ? set.rir >= 3 : set.rir === btn.value;
+                    const isSelected = btn.value === 3 ? set.rir >= 3 : set.rir === btn.value;
                     return (
                       <button
                         key={btn.label}
                         type="button"
                         disabled={set.completed}
                         onClick={() => onUpdateSet(index, { rir: btn.value })}
-                        className={`h-8 rounded-lg border font-mono text-xs font-bold transition active:scale-95 disabled:opacity-70 ${
+                        className={`h-9 rounded-lg border font-mono text-xs font-bold transition active:scale-95 disabled:opacity-70 ${
                           isSelected
                             ? btn.activeClass
                             : 'border-slate-800 bg-[#111827] text-slate-400 hover:border-slate-700 hover:text-slate-200'
@@ -641,6 +831,29 @@ export function ExerciseCard({
                     );
                   })}
                 </div>
+
+                {set.completed ? (
+                  <button
+                    type="button"
+                    onClick={() => onReopenSet(index)}
+                    className="flex h-9 shrink-0 items-center justify-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25 active:scale-95"
+                  >
+                    <Check className="h-4 w-4" />
+                    Feita
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFocusedSetIndex(Math.min(index + 1, exercise.sets.length - 1));
+                      onCompleteSet(index);
+                    }}
+                    className="flex h-9 shrink-0 items-center justify-center gap-1 rounded-lg bg-emerald-500 px-3 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 active:scale-95"
+                  >
+                    <Check className="h-4 w-4" />
+                    Concluir
+                  </button>
+                )}
               </div>
 
               {/* Alerta rápido de carga impossível na própria série se ela não for a série em foco */}

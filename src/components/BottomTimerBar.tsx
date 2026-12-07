@@ -49,9 +49,10 @@ export function BottomTimerBar({
   const isOver60 = sessionMinutes >= 60;
   const isOver50 = sessionMinutes >= 50 && !isOver60;
 
-  const restProgress =
-    restTargetSeconds > 0
-      ? Math.min(100, Math.max(0, ((restTargetSeconds - restSecondsLeft) / restTargetSeconds) * 100))
+  // Linha de progresso animada de 3px acompanhando o tempo restante do descanso (100% -> 0%)
+  const remainingPercent =
+    restTargetSeconds > 0 && restSecondsLeft > 0
+      ? Math.min(100, Math.max(0, (restSecondsLeft / restTargetSeconds) * 100))
       : 0;
 
   const sessionBadgeClasses = isOver60
@@ -62,26 +63,25 @@ export function BottomTimerBar({
 
   return (
     <div
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-[#0B1120]/95 backdrop-blur-md"
-      style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-[#0B1120]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md"
       role="region"
       aria-label="Barra de cronômetro de descanso e sessão"
     >
-      {/* Barra de progresso sutil do descanso */}
-      <div className="h-1 w-full bg-slate-900">
+      {/* Linha de progresso animada de 3px no topo da barra */}
+      <div className="h-[3px] w-full overflow-hidden bg-slate-900">
         <div
-          className={`h-full transition-all duration-300 ${
-            restSecondsLeft === 0 && restTargetSeconds > 0
-              ? 'bg-emerald-400'
-              : restRunning
-                ? 'bg-emerald-500'
-                : 'bg-slate-600'
+          className={`h-full transition-[width] duration-500 ease-linear ${
+            restRunning
+              ? restSecondsLeft <= 10
+                ? 'bg-amber-400'
+                : 'bg-emerald-500'
+              : 'bg-slate-600'
           }`}
-          style={{ width: `${restRunning || restSecondsLeft > 0 ? restProgress : 0}%` }}
+          style={{ width: `${remainingPercent}%` }}
         />
       </div>
 
-      <div className="mx-auto max-w-2xl px-3 pt-2">
+      <div className="mx-auto max-w-2xl px-3 pb-2 pt-2">
         {/* Linha principal: descanso + controles */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -178,7 +178,7 @@ export function BottomTimerBar({
           </div>
         </div>
 
-        {/* Rodapé ultra-compacto: contador 60m + Manter tela acesa + Som */}
+        {/* Rodapé ultra-compacto: contador 60m + Toggle Tela Acesa + Som */}
         <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5">
           <div className="flex min-w-0 items-center gap-1.5">
             <span
@@ -207,14 +207,14 @@ export function BottomTimerBar({
               aria-pressed={keepAwake}
               aria-label={keepAwake ? 'Desativar manter tela acesa' : 'Ativar manter tela acesa'}
               title="Manter tela acesa durante o treino"
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition active:scale-95 ${
                 keepAwake
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
                   : 'border-slate-800 bg-[#111827] text-slate-400 hover:text-slate-200'
               }`}
             >
               <Sun className={`h-3 w-3 ${keepAwake ? 'text-emerald-400' : 'text-slate-500'}`} />
-              <span>{keepAwake ? 'Tela acesa' : 'Tela'}</span>
+              <span>Tela Acesa</span>
             </button>
 
             <button
