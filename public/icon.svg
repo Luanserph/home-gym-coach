@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0B1120"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="#10B981" stroke-opacity="0.28" stroke-width="10"/>
+  <!-- Barra central -->
+  <rect x="136" y="242" width="240" height="28" rx="14" fill="#CBD5E1"/>
+  <!-- Anilhas esquerda -->
+  <rect x="98" y="154" width="44" height="204" rx="14" fill="#10B981"/>
+  <rect x="52" y="186" width="38" height="140" rx="12" fill="#34D399"/>
+  <!-- Anilhas direita -->
+  <rect x="370" y="154" width="44" height="204" rx="14" fill="#10B981"/>
+  <rect x="422" y="186" width="38" height="140" rx="12" fill="#34D399"/>
+  <!-- Destaque central -->
+  <circle cx="256" cy="256" r="22" fill="#111827" stroke="#10B981" stroke-width="8"/>
+</svg>

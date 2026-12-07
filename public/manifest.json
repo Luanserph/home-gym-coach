@@ -1,0 +1,21 @@
+{
+  "name": "Home Gym Coach",
+  "short_name": "Home Gym",
+  "description": "Acompanhamento de hipertrofia em casa com Coach Inteligente em tempo real e Montador Exato de Anilhas.",
+  "lang": "pt-BR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B1120",
+  "theme_color": "#0B1120",
+  "categories": ["fitness", "health", "sports"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
